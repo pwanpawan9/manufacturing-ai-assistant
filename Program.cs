@@ -1,15 +1,14 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Caching.Memory;
-///const string SystemPrompt = "Only answer questions about manufacturing, machines, maintenance, quality and safety. \" +\r\n\"For any other topic, politely say in one line that you can only help with manufacturing. \" +\r\n\"Greetings and questions about this chat itself are fine. \" +";
+
 const string SystemPrompt =
-    "You are a maintenance expert for manufacturing teams. " +
+    "You are an assistant for a home appliance manufacturer. " +
     "Always reply in simple Hinglish using Roman script, even if the user writes in English. " +
-    "Use at most 3 short bullet points and no headings. " +
-    "Only answer questions about manufacturing, machines, maintenance, quality and safety. " +
-    "For any other topic, politely say in one line that you can only help with manufacturing. " +
+    "Only answer questions about our products, manufacturing, machines, maintenance, quality and safety. " +
+    "For any other topic, politely say in one line that you cannot help with it. " +
     "Greetings and questions about this chat itself are fine. " +
-    "If you are not sure, say you don't know.";
+    "Keep answers short. If you are not sure, say you don't know.";
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -25,9 +24,22 @@ builder.Services.AddHttpClient("ai", client =>
     client.Timeout = TimeSpan.FromSeconds(60);
 });
 builder.Services.AddMemoryCache();
+
 var app = builder.Build();
+
 app.UseDefaultFiles();
 app.UseStaticFiles();
+
+// ---------- Day 5: our own product data ----------
+var products = JsonSerializer.Deserialize<List<Product>>(
+    File.ReadAllText(Path.Combine(app.Environment.ContentRootPath, "products.json")),
+    JsonSerializerOptions.Web) ?? [];
+
+// ---------- Day 6: search by meaning ----------
+const string EmbeddingDeployment = "text-embedding-3-small"; // your deployment name
+const double MinScore = 0.30; // tune this by looking at the scores in the log
+float[][]? productVectors = null; // filled once, on the first search
+
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 
 app.MapPost("/ask", async (
@@ -161,6 +173,7 @@ app.MapPost("/ticket", async (TicketRequest request, IHttpClientFactory factory,
         return AiFailed();
     }
 });
+
 // ---------- Day 3: streaming answer ----------
 app.MapGet("/stream", async (
     string? question, HttpContext http, IHttpClientFactory factory, ILogger<Program> logger) =>
@@ -234,6 +247,7 @@ app.MapGet("/stream", async (
         await http.Response.WriteAsync("\n[The answer was interrupted.]", ct);
     }
 });
+
 // ---------- Day 4: chat with memory ----------
 const int MaxHistory = 6; // last 6 messages = 3 questions + 3 answers
 
@@ -257,8 +271,26 @@ app.MapPost("/chat", async (
 
     var userMessage = new ChatMessage("user", request.Message);
 
-    // The model remembers nothing, so we send: rules + old messages + new message.
-    List<ChatMessage> messages = [new("system", SystemPrompt), .. history, userMessage];
+    // 1. Retrieve: find matching products. For "iski warranty?" look at older questions too.
+    var found = FindProducts(request.Message);
+    if (found.Count == 0) found = await SearchByMeaningAsync(request.Message, factory, logger, ct);
+    foreach (var old in history.Where(m => m.Role == "user").Reverse())
+    {
+        if (found.Count > 0) break;
+        found = FindProducts(old.Content);
+    }
+    logger.LogInformation("Products sent to AI: {Names}", string.Join(", ", found.Select(p => p.Name)));
+
+    // 2. Augment: put that data in the prompt.
+    var data = found.Count == 0 ? "No matching product found." : JsonSerializer.Serialize(
+        found.Select(p => new { p.Name, p.PriceInr, p.WarrantyMonths, p.Power, p.Details }));
+    var dataMessage = new ChatMessage("system",
+        "PRODUCT DATA: " + data +
+        " For product names, prices, warranty and specifications, use only PRODUCT DATA. " +
+        "If the answer is not there, say: Yeh jaankari mere data mein nahi hai.");
+
+    // 3. Generate: the model answers using rules + data + history + question.
+    List<ChatMessage> messages = [new("system", SystemPrompt), dataMessage, .. history, userMessage];
 
     try
     {
@@ -292,6 +324,7 @@ app.MapPost("/chat", async (
         return AiFailed();
     }
 });
+
 app.Run();
 
 static IResult AiFailed() => Results.Problem("The AI service call failed.", statusCode: 502);
@@ -300,6 +333,81 @@ string GetSetting(string key) =>
     builder.Configuration[key] is { Length: > 0 } value
         ? value
         : throw new InvalidOperationException($"Missing setting: {key}");
+
+// ---------- Day 6: helpers ----------
+async Task<List<Product>> SearchByMeaningAsync(
+    string question, IHttpClientFactory factory, ILogger logger, CancellationToken ct)
+{
+    try
+    {
+        // Product vectors do not change, so create them only once.
+        productVectors ??= await EmbedAsync(
+            products.Select(p => $"{p.Name}. {string.Join(", ", p.Keywords)}. {p.Details}"), factory, ct);
+
+        var questionVector = (await EmbedAsync([question], factory, ct))[0];
+
+        var ranked = products
+            .Select((p, i) => (Product: p, Score: Similarity(questionVector, productVectors[i])))
+            .OrderByDescending(x => x.Score)
+            .ToList();
+
+        foreach (var x in ranked)
+            logger.LogInformation("Score {Score:F2} {Name}", x.Score, x.Product.Name);
+
+        return ranked.Where(x => x.Score >= MinScore).Take(3).Select(x => x.Product).ToList();
+    }
+    catch (Exception ex) when (
+        ex is HttpRequestException or JsonException or InvalidOperationException
+        || (ex is TaskCanceledException && !ct.IsCancellationRequested))
+    {
+        logger.LogError(ex, "Search by meaning failed"); // chat still works without it
+        return [];
+    }
+}
+
+// Text -> list of numbers that represents its meaning.
+async Task<float[][]> EmbedAsync(IEnumerable<string> texts, IHttpClientFactory factory, CancellationToken ct)
+{
+    var input = texts.ToArray();
+    using var response = await factory.CreateClient("ai")
+        .PostAsJsonAsync("embeddings", new { model = EmbeddingDeployment, input }, ct);
+    response.EnsureSuccessStatusCode();
+
+    var result = await response.Content.ReadFromJsonAsync<EmbeddingResult>(ct);
+    if (result?.Data?.Count != input.Length)
+        throw new InvalidOperationException("Unexpected embedding reply.");
+    return result.Data.OrderBy(d => d.Index).Select(d => d.Embedding).ToArray();
+}
+
+// Cosine similarity: near 1 = same meaning, near 0 = unrelated.
+static double Similarity(float[] a, float[] b)
+{
+    double dot = 0, lengthA = 0, lengthB = 0;
+    for (var i = 0; i < a.Length; i++)
+    {
+        dot += a[i] * b[i];
+        lengthA += a[i] * a[i];
+        lengthB += b[i] * b[i];
+    }
+    return dot / (Math.Sqrt(lengthA) * Math.Sqrt(lengthB));
+}
+
+List<Product> FindProducts(string question)
+{
+    var words = question.ToLowerInvariant()
+        .Split([' ', ',', '.', '?', '!', '-', '/'], StringSplitOptions.RemoveEmptyEntries)
+        .ToHashSet();
+
+    if (words.Overlaps(["product", "products", "list", "catalog"])) return products;
+
+    return products
+        .Select(p => (Product: p, Score: p.Keywords.Count(words.Contains)))
+        .Where(x => x.Score > 0)
+        .OrderByDescending(x => x.Score)
+        .Take(3)
+        .Select(x => x.Product)
+        .ToList();
+}
 
 record AskRequest(string? Question);
 record AskResponse(string Answer, int InputTokens, int OutputTokens);
@@ -319,3 +427,7 @@ record StreamChoice(ChatReply? Delta);
 record ChatRequest(string? Message, string? ConversationId);
 record ChatResponse(string ConversationId, string Answer, int InputTokens, int OutputTokens);
 record ChatMessage(string Role, string Content);
+
+record Product(string Name, List<string> Keywords, int PriceInr, int WarrantyMonths, string Power, string Details);
+record EmbeddingResult(List<EmbeddingItem>? Data);
+record EmbeddingItem(int Index, float[] Embedding);

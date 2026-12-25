@@ -1,0 +1,50 @@
+[
+  {
+    "name": "AirMax Ceiling Fan",
+    "keywords": [ "fan", "fans", "pankha", "pankhe", "ceiling" ],
+    "priceInr": 2499,
+    "warrantyMonths": 24,
+    "power": "50 W",
+    "details": "1200 mm sweep, 5 speeds"
+  },
+  {
+    "name": "BreezeGo Table Fan",
+    "keywords": [ "fan", "fans", "pankha", "pankhe", "table" ],
+    "priceInr": 1899,
+    "warrantyMonths": 12,
+    "power": "45 W",
+    "details": "400 mm sweep, 3 speeds"
+  },
+  {
+    "name": "MixPro Mixer Grinder",
+    "keywords": [ "mixer", "grinder", "mixi" ],
+    "priceInr": 3299,
+    "warrantyMonths": 24,
+    "power": "750 W",
+    "details": "3 steel jars, overload protection"
+  },
+  {
+    "name": "SteamLite Iron",
+    "keywords": [ "iron", "press", "istri" ],
+    "priceInr": 1499,
+    "warrantyMonths": 12,
+    "power": "1400 W",
+    "details": "Steam iron, non-stick plate"
+  },
+  {
+    "name": "HotFlow Water Heater",
+    "keywords": [ "heater", "geyser", "water" ],
+    "priceInr": 6999,
+    "warrantyMonths": 36,
+    "power": "2000 W",
+    "details": "15 litre storage, auto cut-off"
+  },
+  {
+    "name": "StitchEasy Sewing Machine",
+    "keywords": [ "sewing", "silai", "stitching" ],
+    "priceInr": 8499,
+    "warrantyMonths": 24,
+    "power": "85 W",
+    "details": "7 built-in stitches"
+  }
+]
