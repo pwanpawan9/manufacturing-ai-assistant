@@ -284,9 +284,12 @@ app.MapPost("/chat", async (
     // 2. Augment: put that data in the prompt.
     var data = found.Count == 0 ? "No matching product found." : JsonSerializer.Serialize(
         found.Select(p => new { p.Name, p.PriceInr, p.WarrantyMonths, p.Power, p.Details }));
+    var catalog = string.Join(", ", products.Select(p => p.Name));
     var dataMessage = new ChatMessage("system",
-        "PRODUCT DATA: " + data +
-        " For product names, prices, warranty and specifications, use only PRODUCT DATA. " +
+        $"WE SELL ONLY THESE PRODUCTS: {catalog}. " +
+        "Never say or suggest that we sell anything else. " +
+        $"PRODUCT DATA: {data} " +
+        "For prices, warranty and specifications, use only PRODUCT DATA. " +
         "If the answer is not there, say: Yeh jaankari mere data mein nahi hai.");
 
     // 3. Generate: the model answers using rules + data + history + question.
