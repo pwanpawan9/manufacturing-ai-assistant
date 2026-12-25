@@ -1,10 +1,14 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-
+using Microsoft.Extensions.Caching.Memory;
+///const string SystemPrompt = "Only answer questions about manufacturing, machines, maintenance, quality and safety. \" +\r\n\"For any other topic, politely say in one line that you can only help with manufacturing. \" +\r\n\"Greetings and questions about this chat itself are fine. \" +";
 const string SystemPrompt =
     "You are a maintenance expert for manufacturing teams. " +
-    "Reply in simple Hinglish using Roman script. " +
+    "Always reply in simple Hinglish using Roman script, even if the user writes in English. " +
     "Use at most 3 short bullet points and no headings. " +
+    "Only answer questions about manufacturing, machines, maintenance, quality and safety. " +
+    "For any other topic, politely say in one line that you can only help with manufacturing. " +
+    "Greetings and questions about this chat itself are fine. " +
     "If you are not sure, say you don't know.";
 
 var builder = WebApplication.CreateBuilder(args);
@@ -20,9 +24,10 @@ builder.Services.AddHttpClient("ai", client =>
     client.DefaultRequestHeaders.Add("api-key", apiKey);
     client.Timeout = TimeSpan.FromSeconds(60);
 });
-
+builder.Services.AddMemoryCache();
 var app = builder.Build();
-
+app.UseDefaultFiles();
+app.UseStaticFiles();
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 
 app.MapPost("/ask", async (
@@ -229,6 +234,64 @@ app.MapGet("/stream", async (
         await http.Response.WriteAsync("\n[The answer was interrupted.]", ct);
     }
 });
+// ---------- Day 4: chat with memory ----------
+const int MaxHistory = 6; // last 6 messages = 3 questions + 3 answers
+
+app.MapPost("/chat", async (
+    ChatRequest request, IMemoryCache cache, IHttpClientFactory factory,
+    ILogger<Program> logger, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(request.Message) || request.Message.Length > 2000)
+        return Results.BadRequest(new { error = "Message must be 1 to 2000 characters." });
+
+    // No id = new chat. With an id = load the old messages.
+    var id = request.ConversationId ?? Guid.NewGuid().ToString("N");
+    List<ChatMessage> history = [];
+
+    if (request.ConversationId is not null)
+    {
+        if (!cache.TryGetValue($"chat:{id}", out List<ChatMessage>? saved) || saved is null)
+            return Results.NotFound(new { error = "Chat not found or expired. Start a new one." });
+        history = saved;
+    }
+
+    var userMessage = new ChatMessage("user", request.Message);
+
+    // The model remembers nothing, so we send: rules + old messages + new message.
+    List<ChatMessage> messages = [new("system", SystemPrompt), .. history, userMessage];
+
+    try
+    {
+        using var response = await factory.CreateClient("ai")
+            .PostAsJsonAsync("chat/completions", new { model = deployment, messages }, ct);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            logger.LogError("Azure OpenAI returned {Status}: {Body}",
+                (int)response.StatusCode, await response.Content.ReadAsStringAsync(ct));
+            return AiFailed();
+        }
+
+        var result = await response.Content.ReadFromJsonAsync<ChatResult>(ct);
+        var answer = result?.Choices?.FirstOrDefault()?.Message?.Content;
+        if (string.IsNullOrWhiteSpace(answer)) return AiFailed();
+
+        // Save only after success, and keep only the latest messages.
+        List<ChatMessage> updated = [.. history, userMessage, new("assistant", answer)];
+        cache.Set($"chat:{id}", updated.TakeLast(MaxHistory).ToList(),
+            new MemoryCacheEntryOptions { SlidingExpiration = TimeSpan.FromMinutes(30) });
+
+        return Results.Ok(new ChatResponse(
+            id, answer, result?.Usage?.InputTokens ?? 0, result?.Usage?.OutputTokens ?? 0));
+    }
+    catch (Exception ex) when (
+        ex is HttpRequestException or JsonException
+        || (ex is TaskCanceledException && !ct.IsCancellationRequested))
+    {
+        logger.LogError(ex, "Chat call failed");
+        return AiFailed();
+    }
+});
 app.Run();
 
 static IResult AiFailed() => Results.Problem("The AI service call failed.", statusCode: 502);
@@ -253,3 +316,6 @@ record TicketRequest(string? Complaint);
 record Ticket(string Product, string Issue, string Category, string Priority, bool SafetyRisk);
 record StreamChunk(List<StreamChoice>? Choices);
 record StreamChoice(ChatReply? Delta);
+record ChatRequest(string? Message, string? ConversationId);
+record ChatResponse(string ConversationId, string Answer, int InputTokens, int OutputTokens);
+record ChatMessage(string Role, string Content);
