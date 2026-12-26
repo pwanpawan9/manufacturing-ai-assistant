@@ -283,15 +283,33 @@ app.MapPost("/chat", async (
     }
     logger.LogInformation("Products sent to AI: {Names}", string.Join(", ", found.Select(p => p.Name)));
 
-    // Day 8: find matching manual pages.
-    var pages = await manuals.SearchAsync(query, ct);
-
-    // Day 9: if the user names a product, keep only pages from that product's own manual.
+    // Day 9: if the user names a product, search only that product's own manual.
     var lastQuestion = history.LastOrDefault(m => m.Role == "user")?.Content;
     var named = FindProducts(request.Message);
     if (named.Count == 0) named = FindProducts(query);
     if (named.Count == 0 && lastQuestion is not null) named = FindProducts(lastQuestion);
-    if (named.Count > 0) pages = pages.Where(p => named.Any(n => n.Manual == p.File)).ToList();
+    var files = named.Count == 0 ? null : named.Select(p => p.Manual).OfType<string>().ToList();
+
+    // Day 11: vector search and the file filter run together in Azure SQL.
+    List<ManualChunk> pages;
+    try
+    {
+        pages = await manuals.SearchAsync(query, files, ct);
+    }
+    catch (ManualSearchException ex)
+    {
+        // Do not ask the model without the manual: it may guess, and that can be unsafe.
+        var message = "Manual search abhi kaam nahi kar rahi, isliye main jawab nahi de sakta. " +
+                      "Jalne ki smell, dhuan ya current lage to main power turant band karein aur service center ko call karein.";
+
+        // Only on the developer's laptop: show the real reason on the page.
+        if (app.Environment.IsDevelopment())
+            for (var e = ex.InnerException; e is not null; e = e.InnerException)
+                message += $"\n\n[{e.GetType().Name}] {e.Message}";
+
+        cache.Set($"chat:{id}", history, new MemoryCacheEntryOptions { SlidingExpiration = TimeSpan.FromMinutes(30) });
+        return Results.Ok(new ChatResponse(id, message, 0, 0));
+    }
     logger.LogInformation("Manual pages sent to AI: {Pages}",
         string.Join(", ", pages.Select(p => $"{p.File} page {p.Page}")));
 
