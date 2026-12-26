@@ -5,7 +5,8 @@
     "priceInr": 2499,
     "warrantyMonths": 24,
     "power": "50 W",
-    "details": "1200 mm sweep, 5 speeds"
+    "details": "1200 mm sweep, 5 speeds",
+    "manual": "airmax-fan-manual.pdf"
   },
   {
     "name": "BreezeGo Table Fan",
