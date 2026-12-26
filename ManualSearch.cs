@@ -1,6 +1,7 @@
 ﻿using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Data.SqlClient;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
@@ -12,6 +13,7 @@ class ManualSearchException(Exception inner) : Exception("Manual search failed",
 
 // Reads PDF files from the "manuals" folder and searches them by meaning.
 // Day 11: chunks and embeddings live in Azure SQL (table dbo.ManualChunk).
+// Day 12: hybrid search (meaning + words), and repeated headers and footers are removed.
 class ManualSearch(
     IHttpClientFactory factory, IWebHostEnvironment env, IConfiguration config, ILogger<ManualSearch> logger)
 {
@@ -19,6 +21,7 @@ class ManualSearch(
     const int Overlap = 120;   // repeated text, so a sentence cut at the edge is not lost
     const int BatchSize = 32;  // chunks sent to the embedding model in one call
     const double MinScore = 0.25; // tune this by looking at the scores in the log
+    const double MinScoreWithWords = 0.15;
 
     readonly SemaphoreSlim gate = new(1, 1);
     bool synced; // the folder is compared with the database once per app start
@@ -38,14 +41,37 @@ class ManualSearch(
             command.CommandText = """
                 DECLARE @q VECTOR(1536) = CAST(@vector AS VECTOR(1536));
 
-                SELECT TOP (3) FileName, PageNumber, ChunkText,
-                       1 - VECTOR_DISTANCE('cosine', Embedding, @q) AS Score
-                FROM dbo.ManualChunk
-                WHERE @files IS NULL
-                   OR FileName IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@files))
-                ORDER BY Score DESC;
+                WITH Allowed AS
+                (
+                    SELECT ChunkId, FileName, PageNumber, ChunkText,
+                           1 - VECTOR_DISTANCE('cosine', Embedding, @q) AS Score
+                    FROM dbo.ManualChunk
+                    WHERE @files IS NULL
+                       OR FileName IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@files))
+                ),
+                ByMeaning AS
+                (
+                    SELECT TOP (20) ChunkId, ROW_NUMBER() OVER (ORDER BY Score DESC) AS Place
+                    FROM Allowed ORDER BY Score DESC
+                ),
+                ByWords AS
+                (
+                    SELECT TOP (20) a.ChunkId, ROW_NUMBER() OVER (ORDER BY f.[RANK] DESC) AS Place
+                    FROM FREETEXTTABLE(dbo.ManualChunk, ChunkText, @text) f
+                    JOIN Allowed a ON a.ChunkId = f.[KEY]
+                    ORDER BY f.[RANK] DESC
+                )
+                SELECT TOP (3) a.FileName, a.PageNumber, a.ChunkText, a.Score,
+                       CAST(ISNULL(w.Place, 0) AS INT) AS WordPlace
+                FROM Allowed a
+                LEFT JOIN ByMeaning m ON m.ChunkId = a.ChunkId
+                LEFT JOIN ByWords   w ON w.ChunkId = a.ChunkId
+                WHERE m.ChunkId IS NOT NULL OR w.ChunkId IS NOT NULL
+                -- Reciprocal Rank Fusion: a good place in both lists wins
+                ORDER BY ISNULL(1.0 / (60 + m.Place), 0) + ISNULL(1.0 / (60 + w.Place), 0) DESC, a.Score DESC;
                 """;
             command.Parameters.AddWithValue("@vector", JsonSerializer.Serialize(vector));
+            command.Parameters.AddWithValue("@text", question);
             command.Parameters.AddWithValue("@files", files is null ? DBNull.Value : JsonSerializer.Serialize(files));
 
             var pages = new List<ManualChunk>();
@@ -54,8 +80,12 @@ class ManualSearch(
             {
                 var chunk = new ManualChunk(reader.GetString(0), reader.GetInt32(1), reader.GetString(2));
                 var score = reader.GetDouble(3);
-                logger.LogInformation("Manual score {Score:F2} {File} page {Page}", score, chunk.File, chunk.Page);
-                if (score >= MinScore) pages.Add(chunk);
+                var wordPlace = reader.GetInt32(4); // 0 = no word matched
+                logger.LogInformation("Manual score {Score:F2}, word place {Place}: {File} page {Page}",
+                    score, wordPlace, chunk.File, chunk.Page);
+
+                // The best word match may pass with a lower meaning score (part numbers, error codes).
+                if (score >= MinScore || (wordPlace == 1 && score >= MinScoreWithWords)) pages.Add(chunk);
             }
             return pages;
         }
@@ -190,9 +220,10 @@ class ManualSearch(
         try
         {
             using var pdf = PdfDocument.Open(path);
-            foreach (var page in pdf.GetPages())
-                foreach (var text in Split(ContentOrderTextExtractor.GetText(page)))
-                    pieces.Add((page.Number, text));
+            var pages = pdf.GetPages().Select(p => (p.Number, Text: ContentOrderTextExtractor.GetText(p))).ToList();
+            foreach (var (number, text) in RemoveRepeatedLines(pages))
+                foreach (var piece in Split(text))
+                    pieces.Add((number, piece));
         }
         catch (Exception ex) // one broken PDF must not stop the others
         {
@@ -208,8 +239,28 @@ class ManualSearch(
     // Changes when the PDF, its name, the model or the chunk settings change.
     static string Fingerprint(string path)
     {
-        var settings = $"{Path.GetFileName(path)}|{Embeddings.Deployment}|{ChunkSize}|{Overlap}|";
+        var settings = $"{Path.GetFileName(path)}|{Embeddings.Deployment}|{ChunkSize}|{Overlap}|clean-v1|";
         return Convert.ToHexString(SHA256.HashData([.. Encoding.UTF8.GetBytes(settings), .. File.ReadAllBytes(path)]));
+    }
+
+    // Drops lines that appear on most pages, such as "Page 4" or a copyright line.
+    // Digits are ignored in the comparison, so "Page 4" and "Page 5" count as the same line.
+    static List<(int Number, string Text)> RemoveRepeatedLines(List<(int Number, string Text)> pages)
+    {
+        static string Key(string line) => Regex.Replace(line.Trim(), @"\d+", "#");
+        static string[] Lines(string text) => text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+
+        var limit = Math.Max(3, pages.Count * 0.6);
+        var repeated = pages
+            .SelectMany(p => Lines(p.Text).Select(Key).Distinct())
+            .GroupBy(key => key)
+            .Where(g => g.Count() >= limit)
+            .Select(g => g.Key)
+            .ToHashSet();
+
+        return pages
+            .Select(p => (p.Number, string.Join('\n', Lines(p.Text).Where(line => !repeated.Contains(Key(line))))))
+            .ToList();
     }
 
     // Cuts one page into pieces of about 700 characters, at a space when possible.
@@ -235,7 +286,7 @@ class ManualSearch(
 // Shared by product search (Day 6) and manual search (Day 8).
 static class Embeddings
 {
-    public const string Deployment = "text-embedding-3-small"; // your deployment name
+    public static string Deployment { get; set; } = "text-embedding-3-small"; // Program.cs sets the real name
 
     // Text -> list of numbers that represents its meaning.
     public static async Task<float[][]> CreateAsync(

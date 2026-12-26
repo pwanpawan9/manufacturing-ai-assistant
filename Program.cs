@@ -16,6 +16,7 @@ var builder = WebApplication.CreateBuilder(args);
 var endpoint = GetSetting("AzureOpenAI:Endpoint").TrimEnd('/');
 var apiKey = GetSetting("AzureOpenAI:ApiKey");
 var deployment = GetSetting("AzureOpenAI:Deployment"); // your deployment name
+Embeddings.Deployment = GetSetting("AzureOpenAI:EmbeddingDeployment"); // your embedding deployment name
 
 builder.Services.AddHttpClient("ai", client =>
 {
@@ -333,6 +334,7 @@ app.MapPost("/chat", async (
         $"MANUAL PAGES:\n{manualText}\n\n" +
         "For installation, cleaning, repair and safety steps, use only MANUAL PAGES. " +
         "Never use one product's manual for another product. " +
+        "Always keep the manual's warnings and who must do the work, for example a technician or electrician. " +
         "If the pages do not answer it, give no steps and no general advice. " +
         "Say only: Yeh jaankari manual mein nahi mili, service center se contact karein. " +
         "Exception: for burning smell, smoke, sparks or electric shock from any product, " +
