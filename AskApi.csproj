@@ -7,4 +7,19 @@
     <UserSecretsId>8763a684-9637-438b-84b1-f3ae38f1f5fe</UserSecretsId>
   </PropertyGroup>
 
+  <ItemGroup>
+    <Content Include="manuals\airmax-fan-manual.pdf">
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="C:\Users\pwanp\Downloads\airmax-fan-manual.pdf" Link="airmax-fan-manual.pdf" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="PdfPig" Version="0.1.16" />
+  </ItemGroup>
+
 </Project>
