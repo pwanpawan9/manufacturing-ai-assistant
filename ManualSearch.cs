@@ -15,7 +15,7 @@ class ManualSearchException(Exception inner) : Exception("Manual search failed",
 // Day 11: chunks and embeddings live in Azure SQL (table dbo.ManualChunk).
 // Day 12: hybrid search (meaning + words), and repeated headers and footers are removed.
 class ManualSearch(
-    IHttpClientFactory factory, IWebHostEnvironment env, IConfiguration config, ILogger<ManualSearch> logger)
+    IHttpClientFactory factory, IWebHostEnvironment env, Database database, ILogger<ManualSearch> logger)
 {
     const int ChunkSize = 700; // characters
     const int Overlap = 120;   // repeated text, so a sentence cut at the edge is not lost
@@ -36,7 +36,7 @@ class ManualSearch(
             await SyncAsync(ct);
             var vector = (await Embeddings.CreateAsync([question], factory, ct))[0];
 
-            await using var connection = await OpenAsync(ct);
+            await using var connection = await database.OpenAsync(ct);
             await using var command = connection.CreateCommand();
             command.CommandText = """
                 DECLARE @q VECTOR(1536) = CAST(@vector AS VECTOR(1536));
@@ -141,7 +141,7 @@ class ManualSearch(
 
     async Task<HashSet<string>> GetSavedHashesAsync(CancellationToken ct)
     {
-        await using var connection = await OpenAsync(ct);
+        await using var connection = await database.OpenAsync(ct);
         await using var command = connection.CreateCommand();
         command.CommandText = "SELECT DISTINCT PdfHash FROM dbo.ManualChunk;";
 
@@ -155,7 +155,7 @@ class ManualSearch(
     async Task SaveAsync(
         string file, string hash, List<(int Page, string Text)> pieces, List<float[]> vectors, CancellationToken ct)
     {
-        await using var connection = await OpenAsync(ct);
+        await using var connection = await database.OpenAsync(ct);
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(ct);
 
         await using (var delete = connection.CreateCommand())
@@ -183,34 +183,6 @@ class ManualSearch(
         }
 
         await transaction.CommitAsync(ct);
-    }
-
-    // The free database pauses when idle and needs some time to wake up, so try a few times.
-    async Task<SqlConnection> OpenAsync(CancellationToken ct)
-    {
-        var text = config.GetConnectionString("ManualDb")
-            ?? throw new InvalidOperationException("Missing setting: ConnectionStrings:ManualDb");
-
-        for (var attempt = 1; ; attempt++)
-        {
-            var connection = new SqlConnection(text);
-            try
-            {
-                await connection.OpenAsync(ct);
-                return connection;
-            }
-            catch (SqlException ex) when (attempt < 6 && ex.Number is (40613 or 40197 or 40501))
-            {
-                await connection.DisposeAsync();
-                logger.LogInformation("Database is waking up, attempt {Attempt}", attempt);
-                await Task.Delay(TimeSpan.FromSeconds(10), ct);
-            }
-            catch
-            {
-                await connection.DisposeAsync();
-                throw;
-            }
-        }
     }
 
     List<(int Page, string Text)> ReadPdf(string path)

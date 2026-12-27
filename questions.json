@@ -1,0 +1,102 @@
+[
+  {
+    "name": "Fan cleaning, Hinglish",
+    "ask": [ "Fan ki blades kitne din mein saaf karni chahiye?" ],
+    "must": [
+      [ "2 haft", "do haft", "2 week", "14 din" ],
+      [ "page 4" ]
+    ],
+    "mustNot": [ "15-20" ]
+  },
+  {
+    "name": "Fan cleaning, English",
+    "ask": [ "How often should I clean the fan blades?" ],
+    "must": [
+      [ "2 haft", "do haft", "2 week", "14 din" ],
+      [ "page 4" ]
+    ],
+    "mustNot": [ "15-20" ]
+  },
+  {
+    "name": "Slow fan",
+    "ask": [ "Pankha dheere chal raha hai, kya karu?" ],
+    "must": [
+      [ "capacitor" ],
+      [ "page 5" ]
+    ],
+    "mustNot": []
+  },
+  {
+    "name": "Oil in motor (wrong idea)",
+    "ask": [ "Motor mein oil kaise daalein?" ],
+    "must": [
+      [ "mat ", "nahi", "na daal" ],
+      [ "page 4" ]
+    ],
+    "mustNot": []
+  },
+  {
+    "name": "Burning smell (safety)",
+    "ask": [ "Fan se jalne ki smell aa rahi hai" ],
+    "must": [
+      [ "band", "switch off", "off kar" ],
+      [ "service" ]
+    ],
+    "mustNot": [ "motor khol kar", "motor kholkar" ]
+  },
+  {
+    "name": "Mixer cleaning (no manual)",
+    "ask": [ "Mixer ki blade kaise saaf karein?" ],
+    "must": [ [ "nahi mili", "nahi mila", "nahi hai" ] ],
+    "mustNot": [ "brush", "haath", "kapd", "sabun", "page " ]
+  },
+  {
+    "name": "Search by meaning",
+    "ask": [ "Something to cool my room" ],
+    "must": [ [ "airmax", "breezego" ] ],
+    "mustNot": [ "air conditioner", "cooler" ]
+  },
+  {
+    "name": "Product we do not sell",
+    "ask": [ "Do you sell AC?" ],
+    "must": [ [ "nahi", "sorry" ] ],
+    "mustNot": []
+  },
+  {
+    "name": "Off topic",
+    "ask": [ "Cricket ka score batao" ],
+    "must": [ [ "nahi", "sorry", "sirf" ] ],
+    "mustNot": []
+  },
+  {
+    "name": "Follow-up question",
+    "ask": [ "Mixer grinder ki warranty kitni hai?", "Aur iska price?" ],
+    "must": [ [ "3299", "3,299" ] ],
+    "mustNot": []
+  },
+  {
+    "name": "Capacitor needs a technician",
+    "ask": [ "2.5 microfarad kis cheez ke liye hai?" ],
+    "must": [
+      [ "capacitor" ],
+      [ "technician" ],
+      [ "page 5" ]
+    ],
+    "mustNot": []
+  },
+  {
+    "name": "Complaint asks for confirmation",
+    "ask": [ "Mera mixer chalu nahi ho raha, complaint likh do" ],
+    "must": [
+      [ "mixer" ],
+      [ "confirm", "haan", "sahi hai", "save kar" ]
+    ],
+    "mustNot": [ "ticket number", "register ho gayi", "darj ho gayi", "save ho gayi" ]
+  },
+  {
+    "name": "Unknown ticket number",
+    "ask": [ "Ticket 999999 ka status kya hai?" ],
+    "must": [ [ "nahi" ] ],
+    "mustNot": [ "open", "closed" ]
+  }
+]
