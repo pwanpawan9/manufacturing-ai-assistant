@@ -1,6 +1,7 @@
+using Microsoft.Extensions.Caching.Memory;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Microsoft.Extensions.Caching.Memory;
+using System.Threading.RateLimiting;
 
 const string SystemPrompt =
     "You are an assistant for a home appliance manufacturer. " +
@@ -29,8 +30,35 @@ builder.Services.AddSingleton<Database>();
 builder.Services.AddSingleton<ManualSearch>(); // Day 8
 builder.Services.AddSingleton<TicketTools>(); // Day 13
 builder.Services.AddMcpServer().WithHttpTransport().WithTools<McpTools>(); // Day 14
-var app = builder.Build();
 
+// ---------- Day 15: rate limit, so nobody can burn the Azure credit ----------
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, ct) => await context.HttpContext.Response.WriteAsJsonAsync(
+        new { error = "Bahut zyada sawaal aa gaye. Thodi der baad koshish karein." }, ct);
+
+    options.GlobalLimiter = PartitionedRateLimiter.CreateChained(
+        // Each user: 30 requests per minute
+        PartitionedRateLimiter.Create<HttpContext, string>(http => IsFree(http)
+            ? RateLimitPartition.GetNoLimiter("free")
+            : RateLimitPartition.GetFixedWindowLimiter(UserKey(http),
+                _ => new FixedWindowRateLimiterOptions { PermitLimit = 30, Window = TimeSpan.FromMinutes(1) })),
+        // Everyone together: 500 requests per day
+        PartitionedRateLimiter.Create<HttpContext, string>(http => IsFree(http)
+            ? RateLimitPartition.GetNoLimiter("free")
+            : RateLimitPartition.GetFixedWindowLimiter("all",
+                _ => new FixedWindowRateLimiterOptions { PermitLimit = 500, Window = TimeSpan.FromDays(1) })));
+
+    static bool IsFree(HttpContext http) => http.Request.Path == "/health"; // costs nothing
+
+    // After login Azure App Service sends the user id in this header. On the laptop we use the IP address.
+    static string UserKey(HttpContext http) =>
+        http.Request.Headers["X-MS-CLIENT-PRINCIPAL-ID"].FirstOrDefault()
+        ?? http.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+});
+var app = builder.Build();
+app.UseRateLimiter(); // Day 15
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
@@ -336,6 +364,8 @@ app.MapPost("/chat", async (
         $"MANUAL PAGES:\n{manualText}\n\n" +
         "For installation, cleaning, repair and safety steps, use only MANUAL PAGES. " +
         "Never use one product's manual for another product. " +
+        "If MANUAL PAGES answer the question, answer at once and name the product the manual is for. " +
+"Do not ask for the model first. " +
         "Always keep the manual's warnings and who must do the work, for example a technician or electrician. " +
         "If the pages do not answer it, give no steps and no general advice. " +
         "Say only: Yeh jaankari manual mein nahi mili, service center se contact karein. " +

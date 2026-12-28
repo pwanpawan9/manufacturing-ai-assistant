@@ -10,12 +10,19 @@
 	<ItemGroup>
 		<Compile Remove="evals/**" />
 		<Compile Remove="mcp.cs" />
+		<Compile Remove="run.cs" />
 	</ItemGroup>
 
 	<ItemGroup>
 		<None Remove="manuals/**/*.pdf" />
 		<Content Include="manuals/**/*.pdf" CopyToPublishDirectory="PreserveNewest" />
 	</ItemGroup>
+
+	
+		<ItemGroup>
+			<Compile Remove="evals/**" />
+		</ItemGroup>
+	
 
 	<ItemGroup>
 		<PackageReference Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />

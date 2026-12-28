@@ -1,5 +1,7 @@
 ﻿using System.Text.Json;
 using Microsoft.Extensions.Caching.Memory;
+using System.Threading.RateLimiting;
+
 record TicketDraft(string Product, string Issue, bool SafetyRisk, string Priority);
 
 // State of one chat message while tools run.
